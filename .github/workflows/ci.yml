@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: MIT
+name: C99 O2 build and tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} / GCC / O2
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            shell: bash
+          - os: windows-2022
+            shell: 'msys2 {0}'
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    env:
+      CC: gcc
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux toolchain
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc binutils cmake ninja-build python3
+
+      - name: Install Windows native toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+
+      - name: Verify C99, O2, error propagation and Lua compatibility
+        run: python3 tools/verify.py build-o2 Release --optimization 2
+
+      - name: Preserve test logs and compiler commands
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-${{ matrix.os }}
+          if-no-files-found: ignore
+          path: |
+            build-o2/Testing/Temporary/LastTest.log
+            build-o2/Testing/Temporary/LastTestsFailed.log
+            build-o2/official-tests.log
+            build-o2/compile_commands.json
+            build-o2/CMakeCache.txt
