@@ -35,6 +35,7 @@ cmake --build build-o2
 Include/      公共 API、状态类型、配置和内部声明
 Source/       当前维护的 C 源码、解释器和编译器入口
 Examples/     宿主嵌入示例
+jni/          Java API、JNI native 实现和端到端测试
 Tests/        C/Lua 回归测试、性能负载、官方基础测试脚本
 tools/        构建验证与官方测试运行脚本（仅 Python 标准库）
 docs/         API 说明、符号映射、历史性能摘要
@@ -62,6 +63,36 @@ static LUA_StatusTypeDef NativeAdd(int *pResult, LUA_StateTypeDef *L)
 ```
 
 宿主执行入口应使用 `LUA_PCall` 保护栈恢复和关闭变量处理。保护 API 的执行状态与其输出的 Lua 状态码需分别检查；完整约定见 [C API 说明](docs/api.md)，可运行示例见 [embed.c](Examples/embed.c)。原版 C 扩展需要适配新 ABI。
+
+## JNI 桥接层
+
+`jni/` 提供 Java 与 Lua HAL 之间的桥接：Java 侧为 `com.luamcu.jni.LuaState`、`LuaFunction` 和 `LuaException`，native 侧为 `jni/native/lua_hal_jni.c`。默认不构建；需要 JDK，并由 CMake 查找 JNI 头文件。
+
+```sh
+cmake -S . -B build-jni -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG" -DLUA_BUILD_JNI=ON
+cmake --build build-jni
+ctest --test-dir build-jni --output-on-failure
+```
+
+Windows 产物为 `build-jni/jni/lua_hal_jni.dll`，类 Unix 平台为 `build-jni/jni/liblua_hal_jni.so`。Java 程序需将 `java.library.path` 指向该目录，或把动态库放入系统库路径。
+
+```java
+try (LuaState lua = new LuaState()) {
+    lua.openLibs();
+    lua.register("java_add", args ->
+        new Object[] {
+            ((Number) args[0]).longValue() + ((Number) args[1]).longValue()
+        });
+    Object[] results = lua.eval("return java_add(20, 22)");
+    assert results[0].equals(42L);
+}
+```
+
+支持的值转换：Java `null` ↔ Lua `nil`；`Boolean` ↔ `boolean`；`Byte`/`Short`/`Integer`/`Long` → Lua 整数，`Float`/`Double` → Lua 浮点数，Lua 整数返回 `Long`、浮点数返回 `Double`；`String` ↔ UTF-8 Lua 字符串；`byte[]` → Lua 字符串；`Object[]` 与 Lua 数组式 table 互转。其他 Java 对象作为不透明 light userdata 传入 Lua，只能原样传回 Java。Lua 函数、线程和完整 userdata 不能被读取为 Java 值；`getGlobal`/`eval`/`call` 遇到这类值会抛出 `LuaException`。
+
+Java 回调实现 `LuaFunction.invoke(Object...)`，返回值成为 Lua 函数的多个返回值；Java 异常会变成 Lua 运行错误，再由 `eval`/`call` 以 `LuaException` 抛回 Java。每个 `LuaState` 的 Java 方法都是同步的，单个状态不支持跨线程并发调用；回调可在同一线程重入该状态。Java 对象和不透明引用在当前状态关闭时统一释放。
+
+Android 工程可直接复用 `jni/java/` 下的 Java 源码和 `jni/native/lua_hal_jni.c`，用 NDK 连同 `lua_mcu` 静态库一起编译；Java 侧无需修改。上述 CMake 流程面向桌面 JDK 验证。
 
 ## 配置与 MCU 集成
 
